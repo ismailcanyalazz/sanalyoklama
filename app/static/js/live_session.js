@@ -23,9 +23,15 @@
   const lastUpdate = document.getElementById("lastUpdate");
 
   let refreshSeconds = parseInt(wrapper.dataset.refreshSeconds, 10) || 15;
-  let secondsLeft = 0;
-  let secondsToRefresh = refreshSeconds;
+  // Kalan süre sunucudan gelene kadar BİLİNMİYOR. Burada 0 ile başlanırsa,
+  // ilk istek 1 saniyeden uzun sürdüğünde (bulutta soğuk başlangıç) sayaç
+  // sıfırı görür ve oturumu kapanmış sanıp sayfayı değiştirir.
+  let secondsLeft = null;
+  let secondsToRefresh = null;
   let sessionOpen = wrapper.dataset.isOpen === "1";
+  // Yerel sayaç sıfırlandığında kapanış doğrudan ilan edilmez; önce sunucuya
+  // sorulur. Bu bayrak aynı anda birden çok doğrulama isteğini engeller.
+  let verifyingClose = false;
 
   function formatClock(totalSeconds) {
     if (totalSeconds < 0) totalSeconds = 0;
@@ -46,6 +52,11 @@
     if (refreshInfo) refreshInfo.textContent = "Oturum kapandı.";
   }
 
+  function goToDetail(delay) {
+    if (!detailUrl) return;
+    setTimeout(function () { window.location.href = detailUrl; }, delay);
+  }
+
   async function fetchCode() {
     if (!sessionOpen) return;
     try {
@@ -55,13 +66,15 @@
 
       if (!data.is_open) {
         markClosed(data.message);
-        setTimeout(function () { window.location.href = detailUrl; }, 2500);
+        goToDetail(2500);
         return;
       }
 
       refreshSeconds = data.refresh_seconds || refreshSeconds;
-      secondsToRefresh = data.refresh_in || refreshSeconds;
-      secondsLeft = data.seconds_left;
+      secondsToRefresh = typeof data.refresh_in === "number"
+        ? data.refresh_in
+        : refreshSeconds;
+      if (typeof data.seconds_left === "number") secondsLeft = data.seconds_left;
 
       if (codeText) codeText.textContent = data.code;
       if (qrImage) qrImage.src = qrUrl + "?t=" + Date.now();
@@ -69,6 +82,42 @@
       if (refreshInfo) {
         refreshInfo.textContent = "Bağlantı hatası, yeniden denenecek…";
       }
+      // Kalan süre hâlâ bilinmiyorsa kısa süre sonra yeniden dene; aksi hâlde
+      // ekran sonsuza kadar "--:--" kalır.
+      if (secondsLeft === null) setTimeout(fetchCode, 2000);
+    }
+  }
+
+  async function verifyClose() {
+    // Yerel sayaç bitti. Oturumu kapatmadan önce sunucuya sor: tarayıcı saati
+    // sunucudan sapmış olabilir ya da ilk yanıt gecikmiş olabilir.
+    if (verifyingClose) return;
+    verifyingClose = true;
+    try {
+      const response = await fetch(codeUrl, { headers: { "Accept": "application/json" } });
+      if (!response.ok) throw new Error("durum alınamadı");
+      const data = await response.json();
+      if (data.is_open) {
+        // Oturum hâlâ açık: sunucunun verdiği süreyle devam et.
+        refreshSeconds = data.refresh_seconds || refreshSeconds;
+        secondsToRefresh = typeof data.refresh_in === "number"
+          ? data.refresh_in
+          : refreshSeconds;
+        secondsLeft = typeof data.seconds_left === "number" ? data.seconds_left : 0;
+        if (codeText) codeText.textContent = data.code;
+        if (qrImage) qrImage.src = qrUrl + "?t=" + Date.now();
+      } else {
+        markClosed(data.message);
+        goToDetail(2500);
+      }
+    } catch (error) {
+      // Sunucuya ulaşılamıyorsa oturumu kapanmış saymayız; tekrar denenir.
+      if (refreshInfo) {
+        refreshInfo.textContent = "Bağlantı hatası, yeniden denenecek…";
+      }
+      secondsLeft = 5;
+    } finally {
+      verifyingClose = false;
     }
   }
 
@@ -123,12 +172,14 @@
 
   function tick() {
     if (!sessionOpen) return;
+    // Sunucudan ilk yanıt gelmeden sayaç işletilmez.
+    if (secondsLeft === null || secondsToRefresh === null) return;
 
     secondsLeft = Math.max(0, secondsLeft - 1);
     if (countdown) countdown.textContent = "kapanışa " + formatClock(secondsLeft);
     if (secondsLeft === 0) {
-      markClosed();
-      setTimeout(function () { window.location.href = detailUrl; }, 2000);
+      if (refreshInfo) refreshInfo.textContent = "Süre doldu, kontrol ediliyor…";
+      verifyClose();
       return;
     }
 

@@ -433,3 +433,61 @@ def test_csrf_token_is_still_required(app, open_session, students):
         assert response.status_code == 400
     finally:
         app.config["WTF_CSRF_ENABLED"] = False
+
+
+# --------------------------------------------------------------------------- #
+# Ana ekranda QR: yalnızca giriş yapmış görevli/yönetici görür
+# --------------------------------------------------------------------------- #
+def test_home_shows_qr_to_logged_in_staff(client, open_session):
+    login(client, "gorevli", "Gorevli1234!")
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'id="liveWrapper"' in body
+    assert open_session.title in body
+    # QR, oturumun yenileme süresine göre dönmeli
+    assert f'data-refresh-seconds="{open_session.refresh_seconds}"' in body
+    assert f'data-session-id="{open_session.id}"' in body
+
+
+def test_home_hides_qr_from_anonymous_visitor(client, open_session):
+    """Yoklama açıkken bile ana sayfa, giriş yapmamış ziyaretçiye QR vermez."""
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'id="liveWrapper"' not in body
+    assert "qr.png" not in body
+    assert open_session.title not in body
+
+
+def test_home_redirects_staff_to_panel_when_no_open_session(client, staff_user):
+    login(client, "gorevli", "Gorevli1234!")
+    response = client.get("/")
+    assert response.status_code == 302
+    assert "/gorevli/" in response.headers["Location"]
+
+
+def test_qr_endpoints_still_require_staff(client, open_session):
+    """Ana ekrana taşınsa da QR uç noktaları giriş ister."""
+    for path in (
+        f"/api/oturum/{open_session.id}/kod",
+        f"/api/oturum/{open_session.id}/qr.png",
+        f"/api/oturum/{open_session.id}/durum",
+    ):
+        assert client.get(path).status_code in (302, 401, 403), path
+
+
+def test_live_screen_js_does_not_close_before_server_responds():
+    """Canlı ekranın sayacı, sunucudan ilk yanıt gelmeden oturumu kapatmamalı.
+
+    Bu davranış yalnızca tarayıcıda görünür: sayaç 0'dan başlatılırsa, ilk
+    istek 1 saniyeden uzun sürdüğünde (bulutta soğuk başlangıç) ekran oturumu
+    kapanmış sanıp sayfadan ayrılıyordu. Python testleri JavaScript
+    çalıştırmadığı için kaynak üzerinden korunuyor.
+    """
+    from pathlib import Path
+
+    source = Path("app/static/js/live_session.js").read_text(encoding="utf-8")
+    assert "let secondsLeft = null" in source, "kalan süre 0 ile başlatılmamalı"
+    assert "if (secondsLeft === null" in source, "ilk yanıt gelmeden sayılmamalı"
+    assert "verifyClose" in source, "kapanış sunucuya doğrulatılmalı"
