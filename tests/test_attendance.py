@@ -368,3 +368,53 @@ def test_submit_without_device_cookie_is_rejected_and_logged(
     )
     assert resp.status_code == 400
     assert AuditLog.query.filter_by(action="scan_rejected").count() == 1
+
+
+def test_new_cookie_with_same_client_device_id_is_rejected(
+    app, open_session, students
+):
+    """Çerez sıfırlansa bile localStorage (client_device_id) aynıysa ikinci öğrenci reddedilir."""
+    import re
+
+    c1 = app.test_client()
+    code = totp(open_session.secret, step=open_session.refresh_seconds)
+    form_1 = c1.get(f"/yoklama/{open_session.id}/{code}")
+    html_1 = form_1.get_data(as_text=True)
+    ticket_1 = re.search(r'name="ticket"\s+value="([^"]+)"', html_1).group(1)
+    dev_1 = re.search(
+        r'name="client_device_id"\s+id="client_device_id"\s+value="([^"]+)"',
+        html_1,
+    ).group(1)
+
+    r1 = c1.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_1,
+            "client_device_id": dev_1,
+            "student_no": students[0].student_no,
+            "full_name": students[0].full_name,
+        },
+    )
+    assert r1.status_code == 200
+
+    # Yeni tarayıcı çerezi (farklı test_client) ama aynı localStorage client_device_id
+    c2 = app.test_client()
+    form_2 = c2.get(f"/yoklama/{open_session.id}/{code}")
+    ticket_2 = re.search(
+        r'name="ticket"\s+value="([^"]+)"', form_2.get_data(as_text=True)
+    ).group(1)
+
+    r2 = c2.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_2,
+            "client_device_id": dev_1,
+            "student_no": students[1].student_no,
+            "full_name": students[1].full_name,
+        },
+    )
+    assert r2.status_code == 400
+    assert "bu cihazdan bu oturumda zaten yoklama verildi" in r2.get_data(
+        as_text=True
+    ).lower()
+    assert AuditLog.query.filter_by(action="scan_rejected").count() == 1

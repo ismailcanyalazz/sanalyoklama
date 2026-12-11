@@ -339,6 +339,7 @@ def mark_attendance_by_code(
     code: str | None,
     device_id: str | None,
     code_already_verified: bool = False,
+    extra_device_ids: list[str | None] | tuple[str | None, ...] | None = None,
 ) -> AttendanceRecord:
     """QR koddan gelen tek kullanımlık kodu doğrular ve öğrenciyi mevcut işaretler.
 
@@ -348,7 +349,8 @@ def mark_attendance_by_code(
     2. Oturum var mı, açık mı (süresi dolmuşsa otomatik kapatılır)?
     3. Kod, oturumun gizli anahtarı ile üretilmiş geçerli bir TOTP mi?
     4. Öğrenci bu oturumda daha önce kaydedilmiş mi?
-    5. Kayıt anında UNIQUE(session_id, device_id) kısıtı atomik olarak kontrol edilir.
+    5. Aynı cihaz (çerez veya yedek client_device_id) başka öğrenci için kullanılmış mı?
+    6. Kayıt anında UNIQUE(session_id, device_id) kısıtı atomik olarak kontrol edilir.
     """
     if not student.is_student:
         raise AttendanceError(
@@ -370,6 +372,12 @@ def mark_attendance_by_code(
             "missing_device",
         )
 
+    candidate_device_ids = [cleaned_device_id]
+    for extra in extra_device_ids or ():
+        cleaned_extra = normalize_device_id(extra)
+        if cleaned_extra and cleaned_extra not in candidate_device_ids:
+            candidate_device_ids.append(cleaned_extra)
+
     if code_already_verified:
         # Kod, okutma bileti verilirken doğrulanmıştı (bkz. blueprints/scan.py)
         session_obj = require_open_session(session_id)
@@ -387,13 +395,41 @@ def mark_attendance_by_code(
             "duplicate",
         )
 
+    enforce_device = current_app.config.get("ENFORCE_DEVICE_UNIQUENESS", True)
+    if enforce_device:
+        other = AttendanceRecord.query.filter(
+            AttendanceRecord.session_id == session_obj.id,
+            AttendanceRecord.device_id.in_(candidate_device_ids),
+            AttendanceRecord.student_id != student.id,
+        ).first()
+        if other is not None:
+            other_name = (
+                other.student.full_name
+                if other.student is not None
+                else "başka bir öğrenci"
+            )
+            log_action(
+                "scan_rejected",
+                target_type="session",
+                target_id=session_obj.id,
+                detail=(
+                    "Aynı cihazdan ikinci kayıt denemesi "
+                    f"(cihazı kullanan: {other_name})."
+                ),
+                user=student,
+                commit=True,
+            )
+            raise AttendanceError(
+                "Bu cihazdan bu oturumda zaten yoklama verildi.",
+                "device_conflict",
+            )
+
     if record is None:
         record = AttendanceRecord(
             session_id=session_obj.id, student_id=student.id
         )
         db.session.add(record)
 
-    enforce_device = current_app.config.get("ENFORCE_DEVICE_UNIQUENESS", True)
     record.status = STATUS_PRESENT
     record.method = METHOD_QR
     record.marked_at = now()
@@ -423,7 +459,7 @@ def mark_attendance_by_code(
         if enforce_device:
             other = AttendanceRecord.query.filter(
                 AttendanceRecord.session_id == session_obj.id,
-                AttendanceRecord.device_id == cleaned_device_id,
+                AttendanceRecord.device_id.in_(candidate_device_ids),
                 AttendanceRecord.student_id != student.id,
             ).first()
         if (

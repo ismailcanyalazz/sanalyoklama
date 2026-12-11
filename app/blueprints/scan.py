@@ -67,7 +67,8 @@ def attach_device_cookie(response, device_id: str | None):
         max_age=DEVICE_COOKIE_MAX_AGE,
         httponly=True,
         samesite="Lax",
-        secure=current_app.config.get("SESSION_COOKIE_SECURE", False),
+        secure=bool(current_app.config.get("SESSION_COOKIE_SECURE", False))
+        and request.is_secure,
         path="/",
     )
     return response
@@ -158,6 +159,7 @@ def identify(session_id: int, code: str):
             "yoklama/identify.html",
             session_obj=session_obj,
             ticket=issue_ticket(session_obj.id, device_id),
+            device_id=device_id,
             form_minutes=max(
                 1, int(current_app.config["SCAN_TICKET_MAX_AGE"]) // 60
             ),
@@ -206,6 +208,7 @@ def submit():
     ticket = (request.form.get("ticket") or "").strip()
     student_no = (request.form.get("student_no") or "").strip()
     full_name = (request.form.get("full_name") or "").strip()
+    client_device_id = normalize_device_id(request.form.get("client_device_id"))
 
     try:
         session_id = read_ticket(ticket, device_id)
@@ -217,6 +220,7 @@ def submit():
             code=None,
             device_id=device_id,
             code_already_verified=True,
+            extra_device_ids=[client_device_id],
         )
     except AttendanceError as error:
         # Düzeltilebilir hatalarda formu, girilen değerlerle birlikte geri göster
@@ -228,6 +232,7 @@ def submit():
                         "yoklama/identify.html",
                         session_obj=session_obj,
                         ticket=ticket,
+                        device_id=device_id,
                         form_minutes=max(
                             1, int(current_app.config["SCAN_TICKET_MAX_AGE"]) // 60
                         ),
@@ -272,6 +277,7 @@ def manual():
         raw_code = (request.form.get("code") or "").strip()
         student_no = (request.form.get("student_no") or "").strip()
         full_name = (request.form.get("full_name") or "").strip()
+        client_device_id = normalize_device_id(request.form.get("client_device_id"))
         values = {"code": raw_code, "student_no": student_no, "full_name": full_name}
 
         session_id = None
@@ -293,6 +299,7 @@ def manual():
                     session_id=session_id,
                     code=code,
                     device_id=device_id,
+                    extra_device_ids=[client_device_id],
                 )
             except AttendanceError as attendance_error:
                 error = attendance_error.message
@@ -308,6 +315,7 @@ def manual():
         render_template(
             "yoklama/manual.html",
             open_session=open_session,
+            device_id=device_id,
             values=values,
             error=error,
         ),

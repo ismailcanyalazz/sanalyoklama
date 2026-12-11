@@ -84,6 +84,7 @@ def _bootstrap_database(app: Flask) -> None:
     try:
         with app.app_context():
             db.create_all()
+            _ensure_device_unique_index(app)
             username = app.config["ADMIN_USERNAME"]
             if User.query.filter_by(username=username).first() is None:
                 admin = User(
@@ -98,6 +99,27 @@ def _bootstrap_database(app: Flask) -> None:
     except Exception as error:  # pragma: no cover - dağıtım ortamına özel
         db.session.rollback()
         app.logger.warning("Veritabanı hazırlanamadı: %s", error)
+
+
+def _ensure_device_unique_index(app: Flask) -> None:
+    """Eski veritabanı şemalarında eksik olabilecek (session_id, device_id)
+    benzersizlik indeksini güvenli şekilde oluşturur (PostgreSQL / SQLite).
+    """
+    from sqlalchemy import text
+
+    try:
+        db.session.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_record_session_device "
+                "ON attendance_records (session_id, device_id)"
+            )
+        )
+        db.session.commit()
+    except Exception as error:  # pragma: no cover - eski mükerrer veri varsa
+        db.session.rollback()
+        app.logger.warning(
+            "uq_record_session_device indeksi oluşturulamadı: %s", error
+        )
 
 
 # --------------------------------------------------------------------------- #
