@@ -313,6 +313,7 @@ class AttendanceRecord(db.Model):
     marked_at = db.Column(db.DateTime, nullable=False, default=now)
 
     device_id = db.Column(db.String(64))
+    device_fp = db.Column(db.String(64), index=True)
     ip_address = db.Column(db.String(64))
     user_agent = db.Column(db.String(255))
     note = db.Column(db.Text)

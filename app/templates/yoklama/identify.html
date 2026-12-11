@@ -26,6 +26,7 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="ticket" value="{{ ticket }}">
           <input type="hidden" name="client_device_id" id="client_device_id" value="{{ device_id or '' }}">
+          <input type="hidden" name="device_fp" id="device_fp" value="">
 
           <div class="mb-3">
             <label class="form-label" for="student_no">Okul Numarası</label>
@@ -61,19 +62,5 @@
 
   </div>
 </div>
-<script>
-  (function () {
-    try {
-      var key = "yoklama_device_id";
-      var input = document.getElementById("client_device_id");
-      if (!input) return;
-      var stored = window.localStorage.getItem(key);
-      if (stored && stored.trim()) {
-        input.value = stored.trim();
-      } else if (input.value && input.value.trim()) {
-        window.localStorage.setItem(key, input.value.trim());
-      }
-    } catch (e) {}
-  })();
-</script>
+<script src="{{ url_for('static', filename='js/device_guard.js') }}"></script>
 {% endblock %}

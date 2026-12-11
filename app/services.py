@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 
 from flask import current_app
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
@@ -340,6 +340,7 @@ def mark_attendance_by_code(
     device_id: str | None,
     code_already_verified: bool = False,
     extra_device_ids: list[str | None] | tuple[str | None, ...] | None = None,
+    device_fp: str | None = None,
 ) -> AttendanceRecord:
     """QR koddan gelen tek kullanımlık kodu doğrular ve öğrenciyi mevcut işaretler.
 
@@ -396,11 +397,19 @@ def mark_attendance_by_code(
         )
 
     enforce_device = current_app.config.get("ENFORCE_DEVICE_UNIQUENESS", True)
+    enforce_fp = enforce_device and current_app.config.get(
+        "ENFORCE_DEVICE_FINGERPRINT", True
+    )
+    cleaned_fp = normalize_device_id(device_fp)
+
     if enforce_device:
+        device_filters = [AttendanceRecord.device_id.in_(candidate_device_ids)]
+        if enforce_fp and cleaned_fp:
+            device_filters.append(AttendanceRecord.device_fp == cleaned_fp)
         other = AttendanceRecord.query.filter(
             AttendanceRecord.session_id == session_obj.id,
-            AttendanceRecord.device_id.in_(candidate_device_ids),
             AttendanceRecord.student_id != student.id,
+            or_(*device_filters),
         ).first()
         if other is not None:
             other_name = (
@@ -434,6 +443,7 @@ def mark_attendance_by_code(
     record.method = METHOD_QR
     record.marked_at = now()
     record.device_id = cleaned_device_id if enforce_device else None
+    record.device_fp = cleaned_fp if enforce_fp else None
     record.ip_address = client_ip()
     record.user_agent = user_agent()
     record.note = None
@@ -457,15 +467,20 @@ def mark_attendance_by_code(
         db.session.rollback()
         other = None
         if enforce_device:
+            device_filters = [AttendanceRecord.device_id.in_(candidate_device_ids)]
+            if enforce_fp and cleaned_fp:
+                device_filters.append(AttendanceRecord.device_fp == cleaned_fp)
             other = AttendanceRecord.query.filter(
                 AttendanceRecord.session_id == session_obj.id,
-                AttendanceRecord.device_id.in_(candidate_device_ids),
                 AttendanceRecord.student_id != student.id,
+                or_(*device_filters),
             ).first()
         if (
             other is not None
             or "uq_record_session_device" in err_text
+            or "uq_record_session_fp" in err_text
             or "device_id" in err_text
+            or "device_fp" in err_text
         ):
             other_name = (
                 other.student.full_name

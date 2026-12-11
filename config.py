@@ -103,6 +103,11 @@ class Config:
     ENFORCE_DEVICE_UNIQUENESS = _as_bool(
         os.environ.get("ENFORCE_DEVICE_UNIQUENESS"), True
     )
+    # Gizli sekme / farklı tarayıcı / çerez silme durumlarında da aynı cihazı
+    # yakalamak için tarayıcı parmak izi (canvas/webgl/ekran) kontrolü yapılsın mı?
+    ENFORCE_DEVICE_FINGERPRINT = _as_bool(
+        os.environ.get("ENFORCE_DEVICE_FINGERPRINT"), True
+    )
     # Okutma denemesi hız sınırı: aynı IP için 1 dakikada en fazla N istek.
     # Yurt Wi-Fi'ında tüm öğrenciler tek bir genel IP'den çıktığı için bu sayı
     # bir yoklamada okutma yapacak öğrenci sayısından rahatça yüksek olmalıdır;

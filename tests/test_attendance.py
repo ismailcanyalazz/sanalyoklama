@@ -418,3 +418,53 @@ def test_new_cookie_with_same_client_device_id_is_rejected(
         as_text=True
     ).lower()
     assert AuditLog.query.filter_by(action="scan_rejected").count() == 1
+
+
+def test_private_browsing_same_fingerprint_is_rejected(
+    app, open_session, students
+):
+    """Gizli sekme / farklı tarayıcıda çerez ve localStorage sıfırlansa bile
+    aynı cihaz parmak izi (device_fp) ile ikinci öğrenci reddedilir.
+    """
+    import re
+
+    fp = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    code = totp(open_session.secret, step=open_session.refresh_seconds)
+
+    c1 = app.test_client()
+    form_1 = c1.get(f"/yoklama/{open_session.id}/{code}")
+    ticket_1 = re.search(
+        r'name="ticket"\s+value="([^"]+)"', form_1.get_data(as_text=True)
+    ).group(1)
+    r1 = c1.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_1,
+            "device_fp": fp,
+            "student_no": students[0].student_no,
+            "full_name": students[0].full_name,
+        },
+    )
+    assert r1.status_code == 200
+
+    # Gizli sekme: yeni çerez ve yeni client_device_id, ama aynı device_fp
+    c2 = app.test_client()
+    form_2 = c2.get(f"/yoklama/{open_session.id}/{code}")
+    ticket_2 = re.search(
+        r'name="ticket"\s+value="([^"]+)"', form_2.get_data(as_text=True)
+    ).group(1)
+    r2 = c2.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_2,
+            "client_device_id": "yeni-gizli-sekme-id",
+            "device_fp": fp,
+            "student_no": students[1].student_no,
+            "full_name": students[1].full_name,
+        },
+    )
+    assert r2.status_code == 400
+    assert "bu cihazdan bu oturumda zaten yoklama verildi" in r2.get_data(
+        as_text=True
+    ).lower()
+    assert AuditLog.query.filter_by(action="scan_rejected").count() == 1
