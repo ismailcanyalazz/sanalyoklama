@@ -102,36 +102,24 @@ def _bootstrap_database(app: Flask) -> None:
 
 
 def _ensure_device_unique_index(app: Flask) -> None:
-    """Eski veritabanı şemalarında eksik olabilecek cihaz kolonunu ve
-    (session_id, device_id) / (session_id, device_fp) benzersizlik indekslerini
-    güvenli şekilde oluşturur (PostgreSQL / SQLite).
+    """Eski veritabanı şemalarında eksik olabilecek (session_id, device_id)
+    benzersizlik indeksini güvenli şekilde oluşturur (PostgreSQL / SQLite).
     """
-    from sqlalchemy import inspect, text
+    from sqlalchemy import text
 
     try:
-        inspector = inspect(db.engine)
-        columns = {col["name"] for col in inspector.get_columns("attendance_records")}
-        if "device_fp" not in columns:
-            db.session.execute(
-                text("ALTER TABLE attendance_records ADD COLUMN device_fp VARCHAR(64)")
+        db.session.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_record_session_device "
+                "ON attendance_records (session_id, device_id)"
             )
-            db.session.commit()
-    except Exception as error:  # pragma: no cover
+        )
+        db.session.commit()
+    except Exception as error:  # pragma: no cover - eski mükerrer veri varsa
         db.session.rollback()
-        app.logger.warning("device_fp kolonu eklenemedi: %s", error)
-
-    for stmt in (
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_record_session_device "
-        "ON attendance_records (session_id, device_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_record_session_fp "
-        "ON attendance_records (session_id, device_fp)",
-    ):
-        try:
-            db.session.execute(text(stmt))
-            db.session.commit()
-        except Exception as error:  # pragma: no cover - eski mükerrer veri varsa
-            db.session.rollback()
-            app.logger.warning("İndeks oluşturulamadı (%s): %s", stmt, error)
+        app.logger.warning(
+            "uq_record_session_device indeksi oluşturulamadı: %s", error
+        )
 
 
 # --------------------------------------------------------------------------- #

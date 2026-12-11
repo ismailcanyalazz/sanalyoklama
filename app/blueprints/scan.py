@@ -209,7 +209,6 @@ def submit():
     student_no = (request.form.get("student_no") or "").strip()
     full_name = (request.form.get("full_name") or "").strip()
     client_device_id = normalize_device_id(request.form.get("client_device_id"))
-    device_fp = normalize_device_id(request.form.get("device_fp"))
 
     try:
         session_id = read_ticket(ticket, device_id)
@@ -222,7 +221,6 @@ def submit():
             device_id=device_id,
             code_already_verified=True,
             extra_device_ids=[client_device_id],
-            device_fp=device_fp,
         )
     except AttendanceError as error:
         # Düzeltilebilir hatalarda formu, girilen değerlerle birlikte geri göster
@@ -280,7 +278,6 @@ def manual():
         student_no = (request.form.get("student_no") or "").strip()
         full_name = (request.form.get("full_name") or "").strip()
         client_device_id = normalize_device_id(request.form.get("client_device_id"))
-        device_fp = normalize_device_id(request.form.get("device_fp"))
         values = {"code": raw_code, "student_no": student_no, "full_name": full_name}
 
         session_id = None
@@ -303,7 +300,6 @@ def manual():
                     code=code,
                     device_id=device_id,
                     extra_device_ids=[client_device_id],
-                    device_fp=device_fp,
                 )
             except AttendanceError as attendance_error:
                 error = attendance_error.message
