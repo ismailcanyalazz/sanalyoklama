@@ -32,7 +32,7 @@ from .models import (
     today,
 )
 from .utils.audit import client_ip, log_action, user_agent
-from .utils.security import generate_secret, verify_totp
+from .utils.security import generate_secret, normalize_device_id, verify_totp
 from .utils.text import names_match, normalize_student_no
 
 
@@ -337,21 +337,37 @@ def mark_attendance_by_code(
     student: User,
     session_id: int,
     code: str | None,
-    device_id: str,
+    device_id: str | None,
     code_already_verified: bool = False,
 ) -> AttendanceRecord:
     """QR koddan gelen tek kullanımlık kodu doğrular ve öğrenciyi mevcut işaretler.
 
     Doğrulama adımları
     ------------------
-    1. Oturum var mı, açık mı (süresi dolmuşsa otomatik kapatılır)?
-    2. Kod, oturumun gizli anahtarı ile üretilmiş geçerli bir TOTP mi?
-    3. Öğrenci bu oturumda daha önce kaydedilmiş mi?
-    4. Aynı cihaz bu oturumda başka bir öğrenci için kullanılmış mı?
+    1. Cihaz kimliği (device_id) boş/NULL değil mi?
+    2. Oturum var mı, açık mı (süresi dolmuşsa otomatik kapatılır)?
+    3. Kod, oturumun gizli anahtarı ile üretilmiş geçerli bir TOTP mi?
+    4. Öğrenci bu oturumda daha önce kaydedilmiş mi?
+    5. Kayıt anında UNIQUE(session_id, device_id) kısıtı atomik olarak kontrol edilir.
     """
     if not student.is_student:
         raise AttendanceError(
             "Yalnızca öğrenci hesapları QR kod ile yoklama verebilir.", "role"
+        )
+
+    cleaned_device_id = normalize_device_id(device_id)
+    if not cleaned_device_id:
+        log_action(
+            "scan_rejected",
+            target_type="session",
+            target_id=session_id,
+            detail="Cihaz kimliği (device_id) boş veya geçersiz olduğu için yoklama reddedildi.",
+            user=student,
+            commit=True,
+        )
+        raise AttendanceError(
+            "Cihaz kimliği doğrulanamadı. Tarayıcı çerezlerini etkinleştirip tekrar deneyin.",
+            "missing_device",
         )
 
     if code_already_verified:
@@ -371,43 +387,17 @@ def mark_attendance_by_code(
             "duplicate",
         )
 
-    # Aynı cihazdan başka bir öğrenci okutmuş mu?
-    if device_id and current_app.config["ENFORCE_DEVICE_UNIQUENESS"]:
-        other = (
-            AttendanceRecord.query.filter(
-                AttendanceRecord.session_id == session_obj.id,
-                AttendanceRecord.device_id == device_id,
-                AttendanceRecord.student_id != student.id,
-            ).first()
-        )
-        if other is not None:
-            log_action(
-                "scan_rejected",
-                target_type="session",
-                target_id=session_obj.id,
-                detail=(
-                    "Aynı cihazdan ikinci kayıt denemesi "
-                    f"(cihazı kullanan: {other.student.full_name})."
-                ),
-                user=student,
-                commit=True,
-            )
-            raise AttendanceError(
-                "Bu cihaz bu oturumda başka bir öğrenci için kullanılmış. "
-                "Her öğrenci kendi telefonundan okutmalıdır.",
-                "device_conflict",
-            )
-
     if record is None:
         record = AttendanceRecord(
             session_id=session_obj.id, student_id=student.id
         )
         db.session.add(record)
 
+    enforce_device = current_app.config.get("ENFORCE_DEVICE_UNIQUENESS", True)
     record.status = STATUS_PRESENT
     record.method = METHOD_QR
     record.marked_at = now()
-    record.device_id = device_id or None
+    record.device_id = cleaned_device_id if enforce_device else None
     record.ip_address = client_ip()
     record.user_agent = user_agent()
     record.note = None
@@ -426,8 +416,41 @@ def mark_attendance_by_code(
     )
     try:
         db.session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
+        err_text = str(getattr(exc, "orig", exc)).lower()
         db.session.rollback()
+        other = None
+        if enforce_device:
+            other = AttendanceRecord.query.filter(
+                AttendanceRecord.session_id == session_obj.id,
+                AttendanceRecord.device_id == cleaned_device_id,
+                AttendanceRecord.student_id != student.id,
+            ).first()
+        if (
+            other is not None
+            or "uq_record_session_device" in err_text
+            or "device_id" in err_text
+        ):
+            other_name = (
+                other.student.full_name
+                if other is not None and other.student is not None
+                else "başka bir öğrenci"
+            )
+            log_action(
+                "scan_rejected",
+                target_type="session",
+                target_id=session_obj.id,
+                detail=(
+                    "Aynı cihazdan ikinci kayıt denemesi "
+                    f"(cihazı kullanan: {other_name})."
+                ),
+                user=student,
+                commit=True,
+            )
+            raise AttendanceError(
+                "Bu cihazdan bu oturumda zaten yoklama verildi.",
+                "device_conflict",
+            )
         raise AttendanceError(
             "Kayıt zaten alınmış görünüyor. Sayfayı yenileyip kontrol edin.",
             "duplicate",

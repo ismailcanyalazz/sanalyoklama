@@ -32,10 +32,12 @@ from ..services import (
     resolve_student_identity,
     verify_session_code,
 )
-from ..utils.audit import client_ip
+from ..utils.audit import client_ip, log_action
 from ..utils.security import (
+    DEVICE_COOKIE_MAX_AGE,
     DEVICE_COOKIE_NAME,
     new_device_id,
+    normalize_device_id,
     parse_scan_payload,
     scan_limiter,
 )
@@ -48,18 +50,25 @@ _TICKET_SALT = "yoklama-okutma-bileti"
 # --------------------------------------------------------------------------- #
 # Cihaz kimliği
 # --------------------------------------------------------------------------- #
-def device_id_from_request() -> str:
-    return request.cookies.get(DEVICE_COOKIE_NAME) or new_device_id()
+def device_id_from_request(*, create_if_missing: bool = True) -> str | None:
+    existing = normalize_device_id(request.cookies.get(DEVICE_COOKIE_NAME))
+    if existing is not None:
+        return existing
+    return new_device_id() if create_if_missing else None
 
 
-def attach_device_cookie(response, device_id: str):
+def attach_device_cookie(response, device_id: str | None):
+    cleaned = normalize_device_id(device_id)
+    if not cleaned:
+        return response
     response.set_cookie(
         DEVICE_COOKIE_NAME,
-        device_id,
-        max_age=60 * 60 * 24 * 365,
+        cleaned,
+        max_age=DEVICE_COOKIE_MAX_AGE,
         httponly=True,
         samesite="Lax",
         secure=current_app.config.get("SESSION_COOKIE_SECURE", False),
+        path="/",
     )
     return response
 
@@ -76,13 +85,19 @@ def issue_ticket(session_id: int, device_id: str) -> str:
     return _serializer().dumps({"s": int(session_id), "d": device_id})
 
 
-def read_ticket(ticket: str, device_id: str) -> int:
+def read_ticket(ticket: str, device_id: str | None) -> int:
     """Bileti doğrular ve ait olduğu oturum numarasını döndürür.
 
     Bilet, kodu okutan cihaza bağlıdır: bağlantının başkasına iletilmesi
     hâlinde karşı taraftaki tarayıcının çerezi farklı olacağı için bilet
     geçersiz sayılır.
     """
+    if not device_id:
+        raise AttendanceError(
+            "Bu cihaz kimliği doğrulanamadı. Tarayıcı çerezlerinin açık olduğundan "
+            "emin olup QR kodu yeniden okutun.",
+            "missing_device",
+        )
     max_age = int(current_app.config["SCAN_TICKET_MAX_AGE"])
     try:
         data = _serializer().loads(ticket or "", max_age=max_age)
@@ -159,7 +174,7 @@ def identify(session_id: int, code: str):
 @scan_bp.route("/yoklama/kaydet", methods=["POST"])
 def submit():
     """Numara + ad soyad bilgisini doğrular ve yoklamayı işler."""
-    device_id = device_id_from_request()
+    device_id = device_id_from_request(create_if_missing=False)
 
     if _rate_limited():
         return attach_device_cookie(
@@ -169,6 +184,23 @@ def submit():
                 status_code=429,
             ),
             device_id,
+        )
+
+    if not device_id:
+        log_action(
+            "scan_rejected",
+            target_type="session",
+            detail="Cihaz kimliği çerezi olmadan /yoklama/kaydet denemesi.",
+            commit=True,
+        )
+        return attach_device_cookie(
+            _render_result(
+                False,
+                "Bu cihaz kimliği doğrulanamadı. Tarayıcı çerezlerinin açık olduğundan "
+                "emin olup QR kodu yeniden okutun.",
+                status_code=400,
+            ),
+            new_device_id(),
         )
 
     ticket = (request.form.get("ticket") or "").strip()
@@ -221,7 +253,7 @@ def submit():
 @scan_bp.route("/yoklama", methods=["GET", "POST"])
 def manual():
     """Kod + numara + ad soyadın tek formda girildiği yedek yol."""
-    device_id = device_id_from_request()
+    device_id = device_id_from_request(create_if_missing=True)
     open_session = get_open_session()
     values: dict[str, str] = {}
     error = None

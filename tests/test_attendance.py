@@ -227,3 +227,144 @@ def test_leave_marks_student_excused_on_new_session(app, staff_user, students):
         session_id=session_obj.id, student_id=students[0].id
     ).first()
     assert record.status == STATUS_EXCUSED
+
+
+# --------------------------------------------------------------------------- #
+# Cihaz kimliği (device_id) çerezi ve atomik tek-cihaz kilidi
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("bad_device_id", ["", "   ", None])
+def test_empty_or_null_device_id_is_rejected_and_logged(
+    open_session, students, bad_device_id
+):
+    code = totp(open_session.secret, step=open_session.refresh_seconds)
+    with pytest.raises(AttendanceError) as error:
+        mark_attendance_by_code(
+            student=students[0],
+            session_id=open_session.id,
+            code=code,
+            device_id=bad_device_id,
+        )
+    assert error.value.code == "missing_device"
+    assert AuditLog.query.filter_by(action="scan_rejected").count() == 1
+
+
+def test_device_cookie_persists_across_qr_refresh(client, open_session):
+    import re
+    import time
+    from app.utils.security import DEVICE_COOKIE_NAME
+
+    now_ts = time.time()
+    code_1 = totp(
+        open_session.secret, step=open_session.refresh_seconds, timestamp=now_ts
+    )
+    resp_1 = client.get(f"/yoklama/{open_session.id}/{code_1}")
+    assert resp_1.status_code == 200
+
+    set_cookies = resp_1.headers.getlist("Set-Cookie")
+    device_headers = [h for h in set_cookies if h.startswith(f"{DEVICE_COOKIE_NAME}=")]
+    assert device_headers, "İlk istekte device_id çerezi oluşturulmalıdır."
+    cookie_header = device_headers[0]
+    assert "HttpOnly" in cookie_header
+    assert "SameSite=Lax" in cookie_header
+    assert "Max-Age=" in cookie_header
+
+    first_device_id = re.search(
+        rf"{DEVICE_COOKIE_NAME}=([^;]+)", cookie_header
+    ).group(1)
+
+    # QR yenilendiğinde (sonraki TOTP penceresi) yeni kodla istek atılır
+    code_2 = totp(
+        open_session.secret,
+        step=open_session.refresh_seconds,
+        timestamp=now_ts + open_session.refresh_seconds,
+    )
+    resp_2 = client.get(f"/yoklama/{open_session.id}/{code_2}")
+    assert resp_2.status_code == 200
+    cookie_header_2 = [
+        h
+        for h in resp_2.headers.getlist("Set-Cookie")
+        if h.startswith(f"{DEVICE_COOKIE_NAME}=")
+    ][0]
+    second_device_id = re.search(
+        rf"{DEVICE_COOKIE_NAME}=([^;]+)", cookie_header_2
+    ).group(1)
+    assert second_device_id == first_device_id
+
+
+def test_same_device_cannot_submit_two_students_via_http(
+    client, open_session, students
+):
+    import re
+    import time
+    from app.utils.security import DEVICE_COOKIE_NAME
+
+    now_ts = time.time()
+    code_1 = totp(
+        open_session.secret, step=open_session.refresh_seconds, timestamp=now_ts
+    )
+    form_1 = client.get(f"/yoklama/{open_session.id}/{code_1}")
+    ticket_1 = re.search(
+        r'name="ticket"\s+value="([^"]+)"', form_1.get_data(as_text=True)
+    ).group(1)
+    device_cookie = client.get_cookie(DEVICE_COOKIE_NAME)
+    assert device_cookie is not None
+
+    resp_1 = client.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_1,
+            "student_no": students[0].student_no,
+            "full_name": students[0].full_name,
+        },
+    )
+    assert resp_1.status_code == 200
+    rec_1 = AttendanceRecord.query.filter_by(
+        session_id=open_session.id, student_id=students[0].id
+    ).first()
+    assert rec_1.status == STATUS_PRESENT
+    assert rec_1.device_id == device_cookie.value
+
+    # Farklı (yenilenmiş) QR kodu ile aynı cihazdan ikinci öğrenci denemesi
+    code_2 = totp(
+        open_session.secret,
+        step=open_session.refresh_seconds,
+        timestamp=now_ts + open_session.refresh_seconds,
+    )
+    form_2 = client.get(f"/yoklama/{open_session.id}/{code_2}")
+    ticket_2 = re.search(
+        r'name="ticket"\s+value="([^"]+)"', form_2.get_data(as_text=True)
+    ).group(1)
+
+    resp_2 = client.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": ticket_2,
+            "student_no": students[1].student_no,
+            "full_name": students[1].full_name,
+        },
+    )
+    assert resp_2.status_code == 400
+    assert "bu cihazdan bu oturumda zaten yoklama verildi" in resp_2.get_data(
+        as_text=True
+    ).lower()
+
+    rec_2 = AttendanceRecord.query.filter_by(
+        session_id=open_session.id, student_id=students[1].id
+    ).first()
+    assert rec_2.status == STATUS_ABSENT
+    assert AuditLog.query.filter_by(action="scan_rejected").count() == 1
+
+
+def test_submit_without_device_cookie_is_rejected_and_logged(
+    client, open_session, students
+):
+    resp = client.post(
+        "/yoklama/kaydet",
+        data={
+            "ticket": "gecersiz-bilet",
+            "student_no": students[0].student_no,
+            "full_name": students[0].full_name,
+        },
+    )
+    assert resp.status_code == 400
+    assert AuditLog.query.filter_by(action="scan_rejected").count() == 1

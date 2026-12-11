@@ -134,10 +134,21 @@ def parse_scan_payload(payload: str) -> tuple[int | None, str | None]:
 # Cihaz kimliği
 # --------------------------------------------------------------------------- #
 DEVICE_COOKIE_NAME = "yoklama_device"
+DEVICE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365  # 1 yıl (oturumdan bağımsız kalıcı)
 
 
 def new_device_id() -> str:
     return os.urandom(16).hex()
+
+
+def normalize_device_id(value: str | None) -> str | None:
+    """Cihaz kimliğini temizler; boş, NULL veya geçersizse None döndürür."""
+    if not value or not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 64:
+        return None
+    return cleaned
 
 
 def fingerprint(device_id: str, user_agent: str = "") -> str:
