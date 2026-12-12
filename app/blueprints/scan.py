@@ -135,6 +135,18 @@ def _render_result(ok: bool, message: str, record=None, status_code: int = 200):
     return response
 
 
+def _success_message(record) -> str:
+    """Başarı mesajı; yoklama işaretlendiyse öğrenciyi nazikçe uyarır."""
+    message = "Yoklamanız başarıyla alındı."
+    if record is not None and record.note:
+        message += (
+            " Yoklamanız her zamanki tarayıcınızdan verilmediği için yurt "
+            "görevlisine bildirildi. Bir dahaki sefere gizli sekme kullanmadan, "
+            "her zamanki tarayıcınızla okutun."
+        )
+    return message
+
+
 def _rate_limited() -> bool:
     return not scan_limiter.allow(client_ip() or "bilinmeyen")
 
@@ -249,7 +261,7 @@ def submit():
         )
 
     return attach_device_cookie(
-        _render_result(True, "Yoklamanız başarıyla alındı.", record=record),
+        _render_result(True, _success_message(record), record=record),
         device_id,
     )
 
@@ -325,9 +337,7 @@ def manual():
                 error = attendance_error.message
             else:
                 return attach_device_cookie(
-                    _render_result(
-                        True, "Yoklamanız başarıyla alındı.", record=record
-                    ),
+                    _render_result(True, _success_message(record), record=record),
                     device_id,
                 )
 

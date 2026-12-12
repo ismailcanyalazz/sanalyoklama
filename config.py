@@ -103,14 +103,14 @@ class Config:
     ENFORCE_DEVICE_UNIQUENESS = _as_bool(
         os.environ.get("ENFORCE_DEVICE_UNIQUENESS"), True
     )
-    # Öğrenciyi ilk yoklamasında kullandığı telefona (tarayıcıya) bağla.
-    # Açıkken bir telefon yalnızca tek öğrenciye ait olur ve öğrenci yoklamayı
-    # yalnızca kayıtlı tarayıcısından verebilir; gizli sekme / ikinci tarayıcı /
-    # çerez silme ile aynı telefondan başkasının yoklaması verilemez.
+    # Öğrenci ↔ tarayıcı ilişkisini tut ve şüpheli yoklamaları görevliye
+    # işaretle. Aynı oturumda, o oturumda yoklama vermiş birinin tarayıcısı
+    # başka öğrenci için kullanılırsa kayıt her zaman reddedilir.
     DEVICE_BINDING = _as_bool(os.environ.get("DEVICE_BINDING"), True)
-    # Bir öğrenciye kendiliğinden bağlanabilecek en fazla cihaz sayısı.
-    # 1 en güvenlisidir; fazlası için görevli eşleşmeyi sıfırlar.
-    DEVICE_BINDING_LIMIT = int(os.environ.get("DEVICE_BINDING_LIMIT", 1))
+    # Katı mod: tanınmayan tarayıcı veya başkasının tarayıcısı her zaman
+    # reddedilir. iPhone kamerası bağlantıyı Safari'nin o anki modunda (gizli
+    # olabilir) açtığı için gerçek öğrencileri de engeller; önerilmez.
+    DEVICE_BINDING_STRICT = _as_bool(os.environ.get("DEVICE_BINDING_STRICT"), False)
     # Yeni telefon kaydı, bu kadar dakika içinde aynı ağdan aynı donanım
     # özellikleriyle başka öğrencinin verdiği yoklamaya denk gelirse kayıt
     # alınır ama görevli ekranında "şüpheli" olarak işaretlenir.

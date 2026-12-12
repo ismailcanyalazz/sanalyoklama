@@ -92,23 +92,82 @@ def test_cookie_cleared_but_storage_kept_still_rejected(app, open_session, stude
 # --------------------------------------------------------------------------- #
 # Durum B: farklı QR / sonraki oturumlar
 # --------------------------------------------------------------------------- #
-def test_phone_cannot_be_used_for_other_student_next_session(
+def note_of(session_obj, student):
+    return AttendanceRecord.query.filter_by(
+        session_id=session_obj.id, student_id=student.id
+    ).first().note
+
+
+def test_real_scenario_own_phone_private_mode_next_session_is_accepted(
+    app, open_session, students, staff_user
+):
+    """Günlükte görülen gerçek durum (12.12.2026 13:45 / 13:55):
+
+    1. oturum: İsmail kendi iPhone'undan okutur (kabul). Arkadaşları aynı
+       telefondan gizli sekmeyle dener (şüpheli işaretlenir).
+    2. oturum: Safari gizli modda kaldığı için İsmail'in kendi okutması yeni
+       bir tarayıcı kimliğiyle gelir. Bu, gerçek öğrencinin başına da gelir:
+       REDDEDİLMEMELİ.
+    """
+    normal = app.test_client()
+    assert scan(normal, open_session, students[0], storage={}).status_code == 200
+    assert scan(app.test_client(), open_session, students[1], storage={}).status_code == 200
+    assert note_of(open_session, students[1]).startswith("⚠")
+
+    second = new_session(staff_user, open_session)
+    private_tab = app.test_client()
+    response = scan(private_tab, second, students[0], storage={})
+    assert response.status_code == 200
+    assert is_present(second, students[0])
+    assert "görevlisine bildirildi".encode() in response.data
+    # yalnızca bilgi notu (kırmızı değil)
+    assert note_of(second, students[0]).startswith("Bilgi:")
+
+
+def test_same_browser_next_session_owner_present_is_rejected(
     app, open_session, students, staff_user
 ):
     phone = app.test_client()
     scan(phone, open_session, students[0])
     second = new_session(staff_user, open_session)
+    assert scan(phone, second, students[0]).status_code == 200
     response = scan(phone, second, students[1])
     assert response.status_code == 400
-    assert "başka bir öğrenci adına kayıtlı".encode() in response.data
     assert not is_present(second, students[1])
 
 
-def test_registered_student_cannot_use_incognito_on_friends_phone(
+def test_owners_old_browser_rejected_while_owner_present_from_other_phone(
     app, open_session, students, staff_user
 ):
-    """Ayşe'nin telefonu, Elif'in kendi telefonu. Ertesi gün Ayşe, Elif'in
-    yoklamasını kendi telefonunun gizli sekmesinden vermeye çalışır."""
+    """Ayşe'nin eski tarayıcısı (localStorage kimliği) Elif için kullanılıyor;
+    Ayşe bu oturumda başka telefondan yoklama vermiş: kesin hile."""
+    old_phone, old_storage = app.test_client(), {}
+    scan(old_phone, open_session, students[0], storage=old_storage)
+    second = new_session(staff_user, open_session)
+    scan(app.test_client(), second, students[0], storage={}, hint=PHONE_B_HINT)
+    old_phone.delete_cookie(DEVICE_COOKIE_NAME)
+    response = scan(old_phone, second, students[1], storage=old_storage)
+    assert response.status_code == 400
+    assert not is_present(second, students[1])
+
+
+def test_lent_phone_in_past_session_is_accepted_but_flagged(
+    app, open_session, students, staff_user
+):
+    """Elif, dün Ayşe'nin kullandığı tarayıcıdan bugün yoklama veriyor; Ayşe
+    bugün yok. Engellenmez (telefon el değiştirmiş olabilir), işaretlenir."""
+    phone = app.test_client()
+    scan(phone, open_session, students[0])
+    second = new_session(staff_user, open_session)
+    response = scan(phone, second, students[1])
+    assert response.status_code == 200
+    note = note_of(second, students[1])
+    assert note.startswith("⚠") and students[0].full_name in note
+
+
+def test_incognito_on_friends_phone_next_session_is_flagged(
+    app, open_session, students, staff_user
+):
     ayse_phone = app.test_client()
     elif_phone = app.test_client()
     scan(ayse_phone, open_session, students[0], storage={})
@@ -116,12 +175,12 @@ def test_registered_student_cannot_use_incognito_on_friends_phone(
 
     second = new_session(staff_user, open_session)
     assert scan(ayse_phone, second, students[0]).status_code == 200
-    incognito = app.test_client()
-    response = scan(incognito, second, students[1], storage={})
-    assert response.status_code == 400
-    assert "kayıtlı telefonunuzun".encode() in response.data
-    assert not is_present(second, students[1])
-    assert AuditLog.query.filter_by(action="scan_rejected").count() >= 1
+    response = scan(app.test_client(), second, students[1], storage={})
+    assert response.status_code == 200
+    note = note_of(second, students[1])
+    assert note.startswith("⚠")
+    assert students[0].full_name in note and "tanınmadı" in note
+    assert AuditLog.query.filter_by(action="device_suspect").count() == 1
 
 
 def test_student_returns_with_own_phone_each_session(
@@ -132,6 +191,7 @@ def test_student_returns_with_own_phone_each_session(
     second = new_session(staff_user, open_session)
     assert scan(phone, second, students[0], storage=storage).status_code == 200
     assert is_present(second, students[0])
+    assert not note_of(second, students[0])
 
 
 def test_cookie_lost_storage_kept_own_student_accepted(
@@ -142,8 +202,19 @@ def test_cookie_lost_storage_kept_own_student_accepted(
     second = new_session(staff_user, open_session)
     phone.delete_cookie(DEVICE_COOKIE_NAME)
     assert scan(phone, second, students[0], storage=storage).status_code == 200
-    # yeni çerez kimliği de aynı telefon olarak öğrenciye eklendi
+    assert not note_of(second, students[0])
     assert StudentDevice.query.filter_by(student_id=students[0].id).count() == 2
+
+
+def test_strict_mode_rejects_unrecognized_browser(
+    app, open_session, students, staff_user
+):
+    app.config["DEVICE_BINDING_STRICT"] = True
+    scan(app.test_client(), open_session, students[0], storage={})
+    second = new_session(staff_user, open_session)
+    response = scan(app.test_client(), second, students[0], storage={})
+    assert response.status_code == 400
+    assert "kayıtlı telefonunuzun".encode() in response.data
 
 
 # --------------------------------------------------------------------------- #
@@ -153,22 +224,16 @@ def test_first_time_incognito_on_same_phone_is_flagged(app, open_session, studen
     scan(app.test_client(), open_session, students[0], storage={})
     response = scan(app.test_client(), open_session, students[1], storage={})
     assert response.status_code == 200
-    record = AttendanceRecord.query.filter_by(
-        session_id=open_session.id, student_id=students[1].id
-    ).first()
-    assert record.note and record.note.startswith("⚠")
-    assert students[0].full_name in record.note
+    note = note_of(open_session, students[1])
+    assert note.startswith("⚠") and students[0].full_name in note
     assert AuditLog.query.filter_by(action="device_suspect").count() == 1
 
 
 def test_different_phone_is_not_flagged(app, open_session, students):
     scan(app.test_client(), open_session, students[0], storage={})
     scan(app.test_client(), open_session, students[1], storage={}, hint=PHONE_B_HINT)
-    record = AttendanceRecord.query.filter_by(
-        session_id=open_session.id, student_id=students[1].id
-    ).first()
-    assert record.status == STATUS_PRESENT
-    assert not record.note
+    assert is_present(open_session, students[1])
+    assert not note_of(open_session, students[1])
 
 
 # --------------------------------------------------------------------------- #
@@ -202,14 +267,8 @@ def test_device_id_is_globally_unique(app, students):
     db.session.rollback()
 
 
-def test_staff_reset_allows_new_phone(app, open_session, students, staff_user):
-    old_phone = app.test_client()
-    scan(old_phone, open_session, students[0], storage={})
-    second = new_session(staff_user, open_session)
-
-    new_phone = app.test_client()
-    assert scan(new_phone, second, students[0], storage={}).status_code == 400
-
+def test_staff_reset_clears_devices(app, open_session, students, staff_user):
+    scan(app.test_client(), open_session, students[0], storage={})
     staff = app.test_client()
     login(staff, "gorevli", "Gorevli1234!")
     page = staff.get(f"/yonetim/ogrenci/{students[0].id}")
@@ -219,8 +278,10 @@ def test_staff_reset_allows_new_phone(app, open_session, students, staff_user):
     assert StudentDevice.query.filter_by(student_id=students[0].id).count() == 0
     assert AuditLog.query.filter_by(action="device_reset").count() == 1
 
-    assert scan(new_phone, second, students[0], storage={}).status_code == 200
-    assert is_present(second, students[0])
+    # sıfırlamadan sonra yeni telefon işaretsiz kabul edilir
+    second = new_session(staff_user, open_session)
+    assert scan(app.test_client(), second, students[0], storage={}, hint=PHONE_B_HINT).status_code == 200
+    assert not note_of(second, students[0])
 
 
 def test_deleting_student_removes_devices(app, open_session, students):
