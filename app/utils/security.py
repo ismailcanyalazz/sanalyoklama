@@ -151,6 +151,29 @@ def normalize_device_id(value: str | None) -> str | None:
     return cleaned
 
 
+def device_hint_hash(raw_hint: str | None, user_agent: str | None = "") -> str | None:
+    """Tarayıcının gönderdiği donanım özelliklerini (ekran, piksel oranı,
+    çekirdek, saat dilimi) işletim sistemi ailesiyle birlikte özetler.
+
+    Aynı telefondaki farklı tarayıcılar ve gizli sekme aynı özeti üretir;
+    aynı model farklı telefonlar da aynı özeti üretebilir. Bu yüzden yalnızca
+    işaretleme (şüphe) için kullanılır, tek başına engelleme için değil.
+    """
+    if not raw_hint or not isinstance(raw_hint, str):
+        return None
+    cleaned = raw_hint.strip()[:200]
+    if not cleaned:
+        return None
+    agent = (user_agent or "").lower()
+    if "iphone" in agent or "ipad" in agent or "ipod" in agent:
+        family = "ios"
+    elif "android" in agent:
+        family = "android"
+    else:
+        family = "other"
+    return hashlib.sha256(f"{family}|{cleaned}".encode("utf-8")).hexdigest()[:32]
+
+
 def fingerprint(device_id: str, user_agent: str = "") -> str:
     """Cihaz kimliğini kullanıcı aracısıyla birlikte özetler (gizlilik için hash)."""
     raw = f"{device_id}|{user_agent}".encode("utf-8")

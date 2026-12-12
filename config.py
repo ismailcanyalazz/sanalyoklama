@@ -103,6 +103,20 @@ class Config:
     ENFORCE_DEVICE_UNIQUENESS = _as_bool(
         os.environ.get("ENFORCE_DEVICE_UNIQUENESS"), True
     )
+    # Öğrenciyi ilk yoklamasında kullandığı telefona (tarayıcıya) bağla.
+    # Açıkken bir telefon yalnızca tek öğrenciye ait olur ve öğrenci yoklamayı
+    # yalnızca kayıtlı tarayıcısından verebilir; gizli sekme / ikinci tarayıcı /
+    # çerez silme ile aynı telefondan başkasının yoklaması verilemez.
+    DEVICE_BINDING = _as_bool(os.environ.get("DEVICE_BINDING"), True)
+    # Bir öğrenciye kendiliğinden bağlanabilecek en fazla cihaz sayısı.
+    # 1 en güvenlisidir; fazlası için görevli eşleşmeyi sıfırlar.
+    DEVICE_BINDING_LIMIT = int(os.environ.get("DEVICE_BINDING_LIMIT", 1))
+    # Yeni telefon kaydı, bu kadar dakika içinde aynı ağdan aynı donanım
+    # özellikleriyle başka öğrencinin verdiği yoklamaya denk gelirse kayıt
+    # alınır ama görevli ekranında "şüpheli" olarak işaretlenir.
+    DEVICE_SUSPECT_WINDOW_MINUTES = int(
+        os.environ.get("DEVICE_SUSPECT_WINDOW_MINUTES", 10)
+    )
     # Okutma denemesi hız sınırı: aynı IP için 1 dakikada en fazla N istek.
     # Yurt Wi-Fi'ında tüm öğrenciler tek bir genel IP'den çıktığı için bu sayı
     # bir yoklamada okutma yapacak öğrenci sayısından rahatça yüksek olmalıdır;

@@ -165,7 +165,13 @@
       escapeHtml(record.student_no) + "</div></td>" +
       '<td class="small">' + escapeHtml(record.room_no) + "</td>" +
       '<td><span class="badge text-bg-' + escapeHtml(record.badge) + '">' +
-      escapeHtml(record.status_label) + "</span></td>" +
+      escapeHtml(record.status_label) + "</span>" +
+      (record.note
+        ? '<div class="small ' +
+          (record.note.indexOf("⚠") === 0 ? "text-danger fw-semibold" : "text-body-secondary") +
+          '" style="font-size:.75rem">' + escapeHtml(record.note) + "</div>"
+        : "") +
+      "</td>" +
       '<td class="small">' + escapeHtml(record.marked_at) + "</td></tr>"
     );
   }

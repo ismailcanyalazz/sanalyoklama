@@ -209,6 +209,7 @@ def submit():
     student_no = (request.form.get("student_no") or "").strip()
     full_name = (request.form.get("full_name") or "").strip()
     client_device_id = normalize_device_id(request.form.get("client_device_id"))
+    device_hint = (request.form.get("device_hint") or "")[:200]
 
     try:
         session_id = read_ticket(ticket, device_id)
@@ -221,6 +222,7 @@ def submit():
             device_id=device_id,
             code_already_verified=True,
             extra_device_ids=[client_device_id],
+            device_hint=device_hint,
         )
     except AttendanceError as error:
         # Düzeltilebilir hatalarda formu, girilen değerlerle birlikte geri göster
@@ -258,7 +260,11 @@ def submit():
 @scan_bp.route("/yoklama", methods=["GET", "POST"])
 def manual():
     """Kod + numara + ad soyadın tek formda girildiği yedek yol."""
-    device_id = device_id_from_request(create_if_missing=True)
+    # Formu gösteren GET isteği cihaz çerezini yerleştirir. POST'ta çerez yoksa
+    # (çerezler kapalı / betikle gönderim) her istek yeni bir cihaz gibi
+    # görüneceği için kayıt alınmaz.
+    cookie_device_id = device_id_from_request(create_if_missing=False)
+    device_id = cookie_device_id or new_device_id()
     open_session = get_open_session()
     values: dict[str, str] = {}
     error = None
@@ -278,6 +284,7 @@ def manual():
         student_no = (request.form.get("student_no") or "").strip()
         full_name = (request.form.get("full_name") or "").strip()
         client_device_id = normalize_device_id(request.form.get("client_device_id"))
+        device_hint = (request.form.get("device_hint") or "")[:200]
         values = {"code": raw_code, "student_no": student_no, "full_name": full_name}
 
         session_id = None
@@ -289,7 +296,19 @@ def manual():
         elif open_session is not None:
             session_id = open_session.id
 
-        if session_id is None:
+        if cookie_device_id is None:
+            log_action(
+                "scan_rejected",
+                target_type="session",
+                target_id=session_id,
+                detail="Cihaz kimliği çerezi olmadan /yoklama (elle kod) denemesi.",
+                commit=True,
+            )
+            error = (
+                "Bu cihaz kimliği doğrulanamadı. Tarayıcı çerezlerinin açık "
+                "olduğundan emin olup sayfayı yenileyerek tekrar deneyin."
+            )
+        elif session_id is None:
             error = "Şu anda açık bir yoklama oturumu bulunmuyor."
         else:
             try:
@@ -300,6 +319,7 @@ def manual():
                     code=code,
                     device_id=device_id,
                     extra_device_ids=[client_device_id],
+                    device_hint=device_hint,
                 )
             except AttendanceError as attendance_error:
                 error = attendance_error.message

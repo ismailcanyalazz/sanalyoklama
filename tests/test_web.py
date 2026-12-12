@@ -132,6 +132,7 @@ def test_ticket_cannot_be_used_from_another_device(app, open_session, students):
 def test_manual_code_entry_marks_attendance(client, open_session, students):
     student = students[2]
     code = totp(open_session.secret, step=open_session.refresh_seconds)
+    client.get("/yoklama")  # tarayıcı önce formu açar; cihaz çerezi yerleşir
     response = client.post(
         "/yoklama",
         data={

@@ -95,6 +95,41 @@
   </div>
 
   <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-phone"></i> Kayıtlı Telefon</span>
+        {% if student.devices %}
+          <form method="post" class="no-print"
+                action="{{ url_for('admin.student_device_reset', user_id=student.id) }}"
+                onsubmit="return confirm('Cihaz eşleşmesi sıfırlansın mı? Öğrenci bir sonraki yoklamada kullandığı telefona yeniden bağlanır.');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-danger" type="submit">
+              <i class="bi bi-arrow-counterclockwise"></i> Sıfırla</button>
+          </form>
+        {% endif %}
+      </div>
+      <ul class="list-group list-group-flush">
+        {% for device in student.devices %}
+          <li class="list-group-item small">
+            <div>Kayıt: {{ device.created_at | dt }}
+              {% if device.last_used_at %} · Son kullanım: {{ device.last_used_at | dt }}{% endif %}</div>
+            {% if device.user_agent %}
+              <div class="text-body-secondary text-truncate" title="{{ device.user_agent }}">
+                {{ device.user_agent }}</div>
+            {% endif %}
+          </li>
+        {% else %}
+          <li class="list-group-item small text-body-secondary">
+            Henüz eşleşme yok. Öğrenci ilk QR yoklamasını hangi telefondan
+            verirse o telefona bağlanır.</li>
+        {% endfor %}
+      </ul>
+      <div class="card-footer small text-body-secondary">
+        Öğrenci yalnızca kayıtlı telefonunun tarayıcısından yoklama verebilir;
+        bu telefon başka öğrenci için kullanılamaz. Telefon değişikliğinde sıfırlayın.
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header">İzin / Rapor Geçmişi</div>
       <ul class="list-group list-group-flush">
