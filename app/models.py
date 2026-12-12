@@ -155,6 +155,12 @@ class User(UserMixin, db.Model):
         foreign_keys="Leave.student_id",
         cascade="all, delete-orphan",
     )
+    devices = db.relationship(
+        "StudentDevice",
+        back_populates="student",
+        cascade="all, delete-orphan",
+        order_by="StudentDevice.created_at",
+    )
 
     # --- parola ---
     def set_password(self, raw_password: str | None) -> None:
@@ -340,6 +346,42 @@ class AttendanceRecord(db.Model):
 
     def __repr__(self) -> str:
         return f"<AttendanceRecord s={self.session_id} u={self.student_id} {self.status}>"
+
+
+# --------------------------------------------------------------------------- #
+# Öğrenci ↔ cihaz eşleşmesi
+# --------------------------------------------------------------------------- #
+class StudentDevice(db.Model):
+    """Bir tarayıcı/cihaz kimliğinin hangi öğrenciye ait olduğu.
+
+    Öğrenci ilk kez QR ile yoklama verdiğinde kullandığı tarayıcının kimliği
+    (çerez + localStorage) ona bağlanır. `device_id` tüm tabloda benzersizdir:
+    bir telefon yalnızca TEK öğrenciye ait olabilir. Bu kural oturumdan
+    bağımsızdır; böylece "her oturumda yeni cihaz gibi görünme" (gizli sekme,
+    ikinci tarayıcı, çerez silme) yoluyla aynı telefondan başkasının yoklaması
+    verilemez. Telefon değiştiren öğrenci için görevli eşleşmeyi sıfırlar.
+    """
+
+    __tablename__ = "student_devices"
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=False, index=True
+    )
+    device_id = db.Column(db.String(64), nullable=False, unique=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=now)
+    last_used_at = db.Column(db.DateTime)
+    user_agent = db.Column(db.String(255))
+    # Tarayıcıdan bağımsız donanım özelliklerinin özeti (ekran, piksel oranı,
+    # çekirdek sayısı, saat dilimi, işletim sistemi). Kimlik DEĞİLDİR: aynı
+    # model telefonlarda aynıdır; yalnızca şüpheli ilk kayıtları işaretlemek
+    # için kullanılır.
+    hint = db.Column(db.String(64), index=True)
+
+    student = db.relationship("User", back_populates="devices")
+
+    def __repr__(self) -> str:
+        return f"<StudentDevice u={self.student_id} {self.device_id[:8]}…>"
 
 
 # --------------------------------------------------------------------------- #

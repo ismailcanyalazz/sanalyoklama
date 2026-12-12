@@ -33,6 +33,7 @@ from ..models import (
 from ..services import (
     active_students,
     dashboard_data,
+    reset_student_devices,
     student_statistics,
 )
 from ..utils.audit import log_action
@@ -564,6 +565,26 @@ def student_detail(user_id: int):
         start=start,
         end=end,
     )
+
+
+@admin_bp.route("/ogrenci/<int:user_id>/cihaz-sifirla", methods=["POST"])
+@staff_required
+def student_device_reset(user_id: int):
+    """Öğrencinin telefon eşleşmesini siler (telefon değişikliği vb.).
+
+    Öğrenci bir sonraki yoklamasını hangi telefondan verirse o telefona
+    yeniden bağlanır.
+    """
+    student = db.session.get(User, user_id) or abort(404)
+    if not student.is_student:
+        abort(404)
+    count = reset_student_devices(student, actor=current_user)
+    flash(
+        f"{student.full_name} için cihaz eşleşmesi sıfırlandı ({count} kayıt). "
+        "Öğrenci bir sonraki yoklamada kullandığı telefona yeniden bağlanacak.",
+        "success",
+    )
+    return redirect(url_for("admin.student_detail", user_id=student.id))
 
 
 # --------------------------------------------------------------------------- #

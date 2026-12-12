@@ -27,12 +27,18 @@ from .models import (
     AttendanceRecord,
     AttendanceSession,
     Leave,
+    StudentDevice,
     User,
     now,
     today,
 )
 from .utils.audit import client_ip, log_action, user_agent
-from .utils.security import generate_secret, normalize_device_id, verify_totp
+from .utils.security import (
+    device_hint_hash,
+    generate_secret,
+    normalize_device_id,
+    verify_totp,
+)
 from .utils.text import names_match, normalize_student_no
 
 
@@ -340,6 +346,7 @@ def mark_attendance_by_code(
     device_id: str | None,
     code_already_verified: bool = False,
     extra_device_ids: list[str | None] | tuple[str | None, ...] | None = None,
+    device_hint: str | None = None,
 ) -> AttendanceRecord:
     """QR koddan gelen tek kullanımlık kodu doğrular ve öğrenciyi mevcut işaretler.
 
@@ -424,6 +431,12 @@ def mark_attendance_by_code(
                 "device_conflict",
             )
 
+    suspicion = None
+    if enforce_device and current_app.config.get("DEVICE_BINDING", True):
+        suspicion = bind_student_device(
+            student, candidate_device_ids, session_obj, device_hint=device_hint
+        )
+
     if record is None:
         record = AttendanceRecord(
             session_id=session_obj.id, student_id=student.id
@@ -436,10 +449,18 @@ def mark_attendance_by_code(
     record.device_id = cleaned_device_id if enforce_device else None
     record.ip_address = client_ip()
     record.user_agent = user_agent()
-    record.note = None
+    record.note = suspicion
     record.updated_by_id = None
     record.updated_at = None
 
+    if suspicion:
+        log_action(
+            "device_suspect",
+            target_type="record",
+            target_id=session_obj.id,
+            detail=f"{student.full_name}: {suspicion}",
+            user=student,
+        )
     log_action(
         "scan_accepted",
         target_type="record",
@@ -462,9 +483,17 @@ def mark_attendance_by_code(
                 AttendanceRecord.device_id.in_(candidate_device_ids),
                 AttendanceRecord.student_id != student.id,
             ).first()
+        if other is None and enforce_device:
+            owner = StudentDevice.query.filter(
+                StudentDevice.device_id.in_(candidate_device_ids),
+                StudentDevice.student_id != student.id,
+            ).first()
+            if owner is not None:
+                other = owner
         if (
             other is not None
             or "uq_record_session_device" in err_text
+            or "student_devices" in err_text
             or "device_id" in err_text
         ):
             other_name = (
@@ -492,6 +521,168 @@ def mark_attendance_by_code(
             "duplicate",
         )
     return record
+
+
+DEVICE_TAKEN_MESSAGE = (
+    "Bu telefon başka bir öğrenci adına kayıtlı. Yoklamayı yalnızca kendi "
+    "telefonunuzdan verebilirsiniz."
+)
+DEVICE_NOT_REGISTERED_MESSAGE = (
+    "Yoklamayı kayıtlı telefonunuzun her zamanki tarayıcısından vermelisiniz "
+    "(gizli sekme veya farklı tarayıcı kabul edilmez). Telefonunuzu "
+    "değiştirdiyseniz ya da tarayıcı verilerini sildiyseniz yurt görevlisine "
+    "başvurun; görevli cihaz kaydınızı sıfırlayabilir."
+)
+
+
+def bind_student_device(
+    student: User,
+    device_ids: list[str],
+    session_obj: AttendanceSession,
+    *,
+    device_hint: str | None = None,
+) -> str | None:
+    """Öğrenciyi cihazına bağlar; başkasına ait ya da tanınmayan cihazı reddeder.
+
+    Kurallar
+    --------
+    * Bir cihaz kimliği yalnızca tek öğrenciye ait olabilir (oturumdan
+      bağımsız, kalıcı). Başkasına aitse okutma reddedilir.
+    * Öğrencinin kayıtlı bir cihazı varsa okutma o cihazdan yapılmalıdır.
+      Gelen kimliklerden biri tanınırsa (ör. çerez silinmiş ama localStorage
+      duruyorsa) yeni kimlik de aynı cihaz olarak öğrenciye eklenir.
+    * Kayıtlı cihazı yoksa (ilk yoklama ya da görevli sıfırlaması sonrası)
+      gelen kimlikler öğrenciye bağlanır. Eşzamanlı iki istek aynı kimliği iki
+      farklı öğrenciye bağlamaya çalışırsa veritabanının UNIQUE kısıtı birini
+      reddeder (bkz. mark_attendance_by_code içindeki IntegrityError).
+
+    Eklenen satırlar, çağıranın yaptığı commit ile yoklama kaydıyla birlikte
+    tek işlemde (atomik) yazılır.
+
+    Dönüş değeri: yeni telefon kaydı şüpheliyse görevliye gösterilecek not,
+    değilse None.
+    """
+    ids = [d for d in device_ids if d]
+    if not ids:
+        return None
+    agent = (user_agent() or "")[:255] or None
+    hint = device_hint_hash(device_hint, agent)
+
+    bindings = StudentDevice.query.filter(StudentDevice.device_id.in_(ids)).all()
+
+    foreign = [b for b in bindings if b.student_id != student.id]
+    if foreign:
+        owner = foreign[0].student
+        log_action(
+            "scan_rejected",
+            target_type="session",
+            target_id=session_obj.id,
+            detail=(
+                "Başka öğrenciye kayıtlı telefondan okutma denemesi "
+                f"(telefonun sahibi: {owner.full_name if owner else '?'})."
+            ),
+            user=student,
+            commit=True,
+        )
+        raise AttendanceError(DEVICE_TAKEN_MESSAGE, "device_conflict")
+
+    own_ids = {b.device_id for b in bindings}
+    if not own_ids:
+        limit = int(current_app.config.get("DEVICE_BINDING_LIMIT", 1))
+        registered = StudentDevice.query.filter_by(student_id=student.id).count()
+        if limit > 0 and registered >= limit:
+            log_action(
+                "scan_rejected",
+                target_type="session",
+                target_id=session_obj.id,
+                detail=(
+                    "Kayıtlı olmayan cihaz/tarayıcıdan okutma denemesi "
+                    "(gizli sekme, farklı tarayıcı, başka telefon ya da "
+                    "silinmiş tarayıcı verisi)."
+                ),
+                user=student,
+                commit=True,
+            )
+            raise AttendanceError(
+                DEVICE_NOT_REGISTERED_MESSAGE, "device_not_registered"
+            )
+
+    suspicion = None
+    if not own_ids:
+        suspicion = _first_registration_suspicion(student, session_obj, hint)
+
+    stamp = now()
+    for binding in bindings:
+        binding.last_used_at = stamp
+        if hint and not binding.hint:
+            binding.hint = hint
+    for device_id in ids:
+        if device_id not in own_ids:
+            db.session.add(
+                StudentDevice(
+                    student_id=student.id,
+                    device_id=device_id,
+                    created_at=stamp,
+                    last_used_at=stamp,
+                    user_agent=agent,
+                    hint=hint,
+                )
+            )
+    return suspicion
+
+
+def _first_registration_suspicion(
+    student: User, session_obj: AttendanceSession, hint: str | None
+) -> str | None:
+    """Yeni telefon kaydı, az önce başka öğrencinin kullandığı telefona mı benziyor?
+
+    Aynı oturumda, kısa süre önce, aynı IP adresinden ve aynı donanım
+    özetiyle başka bir öğrenci yoklama verdiyse bu kayıt şüphelidir (ör. aynı
+    telefonun gizli sekmesi veya ikinci tarayıcısı). Aynı model iki ayrı
+    telefon da eşleşebileceği için kayıt engellenmez, görevliye işaretlenir.
+    """
+    if not hint:
+        return None
+    minutes = int(current_app.config.get("DEVICE_SUSPECT_WINDOW_MINUTES", 10))
+    query = (
+        db.session.query(AttendanceRecord)
+        .join(StudentDevice, StudentDevice.device_id == AttendanceRecord.device_id)
+        .filter(
+            AttendanceRecord.session_id == session_obj.id,
+            AttendanceRecord.student_id != student.id,
+            AttendanceRecord.method == METHOD_QR,
+            AttendanceRecord.marked_at >= now() - timedelta(minutes=minutes),
+            StudentDevice.hint == hint,
+        )
+    )
+    ip = client_ip()
+    if ip:
+        query = query.filter(AttendanceRecord.ip_address == ip)
+    match = query.order_by(AttendanceRecord.marked_at.desc()).first()
+    if match is None:
+        return None
+    return (
+        "⚠ Şüpheli yeni telefon kaydı: "
+        f"{match.student.full_name} {match.marked_at:%H:%M}'de aynı ağdan, "
+        "aynı özellikte bir cihazla yoklama verdi. Aynı telefon olabilir; "
+        "öğrenciyi kontrol edin."
+    )
+
+
+def reset_student_devices(student: User, *, actor: User) -> int:
+    """Öğrencinin cihaz eşleşmesini siler; bir sonraki yoklamada yeniden bağlanır."""
+    count = StudentDevice.query.filter_by(student_id=student.id).delete(
+        synchronize_session=False
+    )
+    log_action(
+        "device_reset",
+        target_type="user",
+        target_id=student.id,
+        detail=f"{student.full_name} için cihaz eşleşmesi sıfırlandı ({count} kayıt).",
+        user=actor,
+    )
+    db.session.commit()
+    return count
 
 
 def mark_attendance_with_identity(

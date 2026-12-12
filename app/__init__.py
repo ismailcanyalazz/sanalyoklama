@@ -56,8 +56,24 @@ def create_app(config_name: str | None = None) -> Flask:
     _configure_logging(app)
     _warn_about_secret_key(app)
     _bootstrap_database(app)
+    _ensure_device_tables(app)
 
     return app
+
+
+def _ensure_device_tables(app: Flask) -> None:
+    """Sonradan eklenen `student_devices` tablosunu var olan veritabanında da
+    oluşturur (flask init-db yeniden çalıştırılmamış kurulumlar için).
+
+    İşlem tekrarlanabilirdir; tablo zaten varsa hiçbir şey yapmaz.
+    """
+    from .models import StudentDevice
+
+    try:
+        with app.app_context():
+            StudentDevice.__table__.create(bind=db.engine, checkfirst=True)
+    except Exception as error:  # pragma: no cover - veritabanı henüz yoksa
+        app.logger.warning("student_devices tablosu hazırlanamadı: %s", error)
 
 
 def _warn_about_secret_key(app: Flask) -> None:
